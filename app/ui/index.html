@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SophtmaxDive — sophtmax.com</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">SophtmaxDive</div>
+          <div class="brand-sub">sophtmax.com</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="skills">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          <span>Skills Library</span>
+        </button>
+        <button class="nav-btn" data-tab="teach">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Teach a Skill</span>
+        </button>
+        <button class="nav-btn" data-tab="inspect">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>Inspector &amp; Memory</span>
+        </button>
+        <button class="nav-btn" data-tab="agents">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/><circle cx="12" cy="12" r="4"/></svg>
+          <span>Agents &amp; Models</span>
+        </button>
+      </nav>
+
+      <div class="status-card" id="statusCard">
+        <div class="status-head">
+          <span class="dot ok" id="stDot"></span>
+          <span>Engine Health</span>
+          <button class="icon-btn" id="btnRefreshStatus" title="Refresh Health" aria-label="Refresh Health">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+        <div class="status-row"><span>Version</span><strong class="mono" id="stVersion">—</strong></div>
+        <div class="status-row"><span>Display</span><strong class="mono" id="stDisplay">—</strong></div>
+        <div class="status-row"><span>Capture</span><strong class="mono" id="stCapture">—</strong></div>
+        <div class="status-row"><span>UIA Tree</span><strong class="mono" id="stUia">—</strong></div>
+        <div class="status-row"><span>Tier-3 LLM</span><strong class="mono" id="stLlm">—</strong></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- SKILLS TAB -->
+      <section class="panel active" id="tab-skills">
+        <div class="panel-header">
+          <div>
+            <h1>Skills Library</h1>
+            <p class="muted">Deterministic OS &amp; UIA execution with targeted LLM steps and persistent cross-app memory.</p>
+          </div>
+          <div class="actions">
+            <button class="btn btn-secondary" id="btnInstallExamples">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span>Install Defaults</span>
+            </button>
+            <button class="btn btn-ghost" id="btnReloadSkills">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              <span>Reload</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="command-bar">
+          <div class="command-bar-row">
+            <svg class="ic command-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <input id="quickGoalInput" type="text" placeholder="Run an ad-hoc task (e.g. Open Edge, summarize top 3 news on dawn.com, and paste into Word)" />
+            <button class="btn btn-primary" id="btnQuickDo">Run Task</button>
+          </div>
+          <div class="command-bar-hint" id="quickDoStatus">SophtmaxDive automatically minimizes during live execution. Press Esc at any time to abort.</div>
+        </div>
+
+        <div class="skills-grid" id="skillsGrid"></div>
+
+        <div class="card" id="runReportCard" style="display:none;">
+          <div class="card-header">
+            <h3 id="runReportTitle">Execution Report</h3>
+            <span class="badge" id="runReportBadge"></span>
+          </div>
+          <div id="runReportSteps" class="steps-list"></div>
+        </div>
+      </section>
+
+      <!-- TEACH TAB -->
+      <section class="panel" id="tab-teach">
+        <div class="panel-header">
+          <div>
+            <h1>Teach a Skill</h1>
+            <p class="muted">Compile workflows from plain English, record live desktop actions, or edit Skill definitions directly.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title-row">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>
+            <h3>Skill Compiler</h3>
+          </div>
+          <p class="muted">Describe a workflow in plain English to generate a compiled hybrid Tier-1 + Tier-3 Skill.</p>
+          <div class="form-grid">
+            <label>
+              Skill Name
+              <input id="aiSkillName" type="text" placeholder="e.g. bbc-news-to-notepad" />
+            </label>
+            <label>
+              Workflow Description
+              <input id="aiSkillGoal" type="text" placeholder="e.g. Fetch bbc.com top 3 headlines, summarize, and paste into Notepad" />
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btnAiGenerateSkill">Generate &amp; Save Skill</button>
+            <span class="muted" id="aiGenStatus"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title-row">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+            <h3>Live Desktop Recorder</h3>
+          </div>
+          <p class="muted">Minimizes the app and records clicks (with Windows UIA anchors), typed text, and hotkeys until you press <kbd>Esc</kbd>.</p>
+          <div class="form-grid">
+            <label>
+              Skill Name
+              <input id="trainName" type="text" placeholder="e.g. morning-news-brief" />
+            </label>
+            <label>
+              Description / Goal
+              <input id="trainDesc" type="text" placeholder="Short summary of this workflow" />
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btnStartRecord">Start Recording</button>
+            <label class="checkbox-label">
+              <input id="chkEnhanceAi" type="checkbox" />
+              <span>Optimize recorded steps with Tier-3 LLM</span>
+            </label>
+          </div>
+          <pre class="log-box" id="trainLog" style="display:none;"></pre>
+        </div>
+
+        <div class="card">
+          <div class="card-title-row">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <h3>Skill JSON Editor</h3>
+          </div>
+          <p class="muted">Advanced editor for inspecting or modifying Skill definitions directly.</p>
+          <textarea id="skillJsonEditor" rows="10" spellcheck="false" placeholder='{"schema_version":1,"name":"my-skill","description":"...","created_at":"2026-12-23T00:00:00Z","steps":[]}'></textarea>
+          <div class="actions">
+            <button class="btn btn-secondary" id="btnSaveJsonSkill">Save Skill JSON</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- INSPECTOR & MEMORY TAB -->
+      <section class="panel" id="tab-inspect">
+        <div class="panel-header">
+          <div>
+            <h1>Inspector &amp; Working Memory</h1>
+            <p class="muted">Inspect live Windows UI Automation elements and manage persistent cross-app variables.</p>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btnObserve">Observe Desktop</button>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h3>Working Memory <span class="mono muted">{{var}}</span></h3>
+              <button class="btn btn-ghost btn-sm" id="btnClearMemory">Clear All</button>
+            </div>
+            <div class="form-inline">
+              <input id="memKey" type="text" placeholder="key" style="width:140px;" />
+              <input id="memVal" type="text" placeholder="value" style="flex:1;" />
+              <button class="btn btn-secondary btn-sm" id="btnSetMemory">Save</button>
+            </div>
+            <div id="memoryList" class="mem-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Live UIA Snapshot</h3>
+              <span class="badge" id="obsMeta">Idle</span>
+            </div>
+            <pre class="log-box" id="obsOutput">Click "Observe Desktop" to capture the active window and UIA accessibility tree.</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- CONNECT AGENTS & MODELS TAB -->
+      <section class="panel" id="tab-agents">
+        <div class="panel-header">
+          <div>
+            <h1>Agents &amp; Models</h1>
+            <p class="muted">Configure Tier-3 LLM credentials and connect SophtmaxDive via MCP to any coding or desktop agent.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Tier-3 LLM Provider</h3>
+            <span class="badge">Windows DPAPI Encrypted</span>
+          </div>
+          <div class="form-grid">
+            <label>
+              API Key
+              <input id="llmKey" type="password" placeholder="sk-..." />
+            </label>
+            <label>
+              Base URL (OpenAI-compatible)
+              <input id="llmUrl" type="text" value="https://dashscope-intl.aliyuncs.com/compatible-mode/v1" />
+            </label>
+            <label>
+              Model
+              <input id="llmModel" type="text" value="deepseek-v4.1-flash" />
+            </label>
+            <label>
+              Max Tokens
+              <input id="llmMaxTokens" type="number" value="2048" />
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btnSaveLlm">Save &amp; Apply</button>
+            <label class="checkbox-label">
+              <input id="chkRememberLlm" type="checkbox" checked />
+              <span>Remember key securely</span>
+            </label>
+            <button class="btn btn-danger btn-sm" id="btnForgetLlm">Forget Key</button>
+            <span class="muted" id="llmSaveStatus"></span>
+          </div>
+        </div>
+
+        <div class="agents-grid" id="agentsGrid"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

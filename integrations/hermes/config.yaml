@@ -1,0 +1,12 @@
+# Add this block to ~/.hermes/config.yaml to connect Hermes Agent to SophtmaxDive
+mcp_servers:
+  sophtmaxdive:
+    command: "sophtmaxdive"
+    args:
+      - "mcp"
+    env:
+      # Optional: set only if using Tier-3 LLM Skill steps
+      # SOPHTMAXDIVE_API_KEY: "your-key"
+      # SOPHTMAXDIVE_BASE_URL: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+      # SOPHTMAXDIVE_MODEL: "deepseek-v4.1-flash"
+      SOPHTMAXDIVE_MAX_TOKENS: "2048"
