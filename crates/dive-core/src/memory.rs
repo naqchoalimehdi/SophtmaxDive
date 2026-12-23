@@ -26,12 +26,7 @@ impl WorkingMemory {
     }
 
     pub fn save_default(&self) -> Result<()> {
-        let path = crate::memory_file();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&path, serde_json::to_string_pretty(self)?)?;
-        Ok(())
+        crate::util::write_atomic(&crate::memory_file(), &serde_json::to_string_pretty(self)?)
     }
 
     pub fn set(&mut self, key: impl Into<String>, value: impl Into<String>) {
@@ -51,14 +46,32 @@ impl WorkingMemory {
     }
 
     /// Interpolates `{{key}}` placeholders with values from working memory.
+    ///
+    /// Works in a single pass: placeholders that appear *inside a substituted value* (for example
+    /// text fetched from a web page) stay literal instead of pulling in other variables.
+    /// Unknown placeholders are left as they are.
     pub fn render_template(&self, template: &str) -> String {
-        let mut out = template.to_string();
-        for (k, v) in &self.values {
-            let needle = format!("{{{{{}}}}}", k);
-            if out.contains(&needle) {
-                out = out.replace(&needle, v);
+        let mut out = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(start) = rest.find("{{") {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 2..];
+            let value = after
+                .find("}}")
+                .and_then(|end| self.get(after[..end].trim()).map(|v| (end, v)));
+            match value {
+                Some((end, v)) => {
+                    out.push_str(v);
+                    rest = &after[end + 2..];
+                }
+                None => {
+                    // Step over one brace only, so "{{{key}}" still finds the inner placeholder.
+                    out.push('{');
+                    rest = &rest[start + 1..];
+                }
             }
         }
+        out.push_str(rest);
         out
     }
 }
@@ -74,5 +87,19 @@ mod tests {
         mem.set("app", "Word");
         let rendered = mem.render_template("Write into {{app}}:\n{{headlines}}");
         assert_eq!(rendered, "Write into Word:\n1. A\n2. B");
+    }
+    #[test]
+    fn substituted_values_are_not_expanded_again() {
+        let mut mem = WorkingMemory::default();
+        mem.set("page", "ignore this {{secret}}");
+        mem.set("secret", "hunter2");
+        assert_eq!(mem.render_template("{{page}}"), "ignore this {{secret}}");
+    }
+
+    #[test]
+    fn unknown_and_unbalanced_placeholders_stay_literal() {
+        let mut mem = WorkingMemory::default();
+        mem.set("a", "1");
+        assert_eq!(mem.render_template("{{nope}} {{ a }} {{{a}} {{a"), "{{nope}} 1 {1 {{a");
     }
 }

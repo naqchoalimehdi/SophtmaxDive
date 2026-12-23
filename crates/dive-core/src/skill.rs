@@ -170,6 +170,57 @@ pub enum StepAction {
     },
 }
 
+impl StepAction {
+    /// Returns this action with every `{{var}}` placeholder filled in from working memory.
+    pub fn rendered(&self, memory: &crate::memory::WorkingMemory) -> StepAction {
+        let r = |s: &String| memory.render_template(s);
+        let ro = |s: &Option<String>| s.as_ref().map(r);
+        match self {
+            StepAction::LaunchApp { command, args } => StepAction::LaunchApp {
+                command: r(command),
+                args: args.iter().map(r).collect(),
+            },
+            StepAction::FocusWindow { title_contains } => StepAction::FocusWindow {
+                title_contains: r(title_contains),
+            },
+            StepAction::CloseWindow { title_contains } => StepAction::CloseWindow {
+                title_contains: r(title_contains),
+            },
+            StepAction::Click { target, button, double_click } => StepAction::Click {
+                target: UiTarget {
+                    name: ro(&target.name),
+                    window_title_contains: ro(&target.window_title_contains),
+                    ..target.clone()
+                },
+                button: button.clone(),
+                double_click: *double_click,
+            },
+            StepAction::TypeText { text } => StepAction::TypeText { text: r(text) },
+            StepAction::PressKey { chord } => StepAction::PressKey { chord: r(chord) },
+            StepAction::ReadWindowText { window_title_contains, max_chars } => {
+                StepAction::ReadWindowText {
+                    window_title_contains: ro(window_title_contains),
+                    max_chars: *max_chars,
+                }
+            }
+            StepAction::FetchPageText { url, max_chars } => StepAction::FetchPageText {
+                url: r(url),
+                max_chars: *max_chars,
+            },
+            StepAction::SetClipboard { text } => StepAction::SetClipboard { text: r(text) },
+            StepAction::LlmTransform { prompt, system, model } => StepAction::LlmTransform {
+                prompt: r(prompt),
+                system: ro(system),
+                model: model.clone(),
+            },
+            StepAction::Scroll { .. }
+            | StepAction::PasteClipboard
+            | StepAction::GetClipboard
+            | StepAction::Wait { .. } => self.clone(),
+        }
+    }
+}
+
 fn default_button() -> String {
     "left".to_string()
 }
@@ -191,7 +242,7 @@ pub struct SkillStep {
     /// Optional working-memory variable name to store this step's output
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_to: Option<String>,
-    /// If true, failure in this step logs a warning and continues
+    /// If true, a failure in this step is reported but the run continues
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub optional: bool,
 }
@@ -209,7 +260,8 @@ pub struct Skill {
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
-    /// Optional allowlist of apps/executables this skill is permitted to touch
+    /// Optional allowlist of executables (e.g. "notepad", "msedge.exe") this skill may launch,
+    /// read, or send input to. Empty means no restriction.
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub allowed_apps: Vec<String>,
     /// Default input variables (can be overridden at runtime)
@@ -237,8 +289,9 @@ impl Skill {
 pub fn sanitize_skill_name(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.trim().chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            out.push(ch.to_ascii_lowercase());
+        // Keep non-Latin letters too; dropping them made every such name collide on "unnamed-skill".
+        if ch.is_alphanumeric() || ch == '-' || ch == '_' {
+            out.extend(ch.to_lowercase());
         } else if ch.is_whitespace() {
             out.push('-');
         }
@@ -268,11 +321,13 @@ impl SkillStore {
     }
 
     pub fn save(&self, skill: &Skill) -> Result<PathBuf> {
-        fs::create_dir_all(&self.root)?;
         let path = self.path_for(&skill.name);
-        let json = serde_json::to_string_pretty(skill)?;
-        fs::write(&path, json).with_context(|| format!("write skill {}", path.display()))?;
+        crate::util::write_atomic(&path, &serde_json::to_string_pretty(skill)?)?;
         Ok(path)
+    }
+
+    pub fn exists(&self, name: &str) -> bool {
+        self.path_for(name).exists()
     }
 
     pub fn load(&self, name: &str) -> Result<Skill> {
@@ -293,10 +348,12 @@ impl SkillStore {
             let entry = entry?;
             let path = entry.path();
             if path.extension().and_then(|s| s.to_str()) == Some("json") {
-                if let Ok(raw) = fs::read_to_string(&path) {
-                    if let Ok(skill) = serde_json::from_str::<Skill>(&raw) {
-                        out.push(skill);
-                    }
+                let parsed = fs::read_to_string(&path)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|raw| Ok(serde_json::from_str::<Skill>(&raw)?));
+                match parsed {
+                    Ok(skill) => out.push(skill),
+                    Err(err) => tracing::warn!("skipping unreadable skill {}: {}", path.display(), err),
                 }
             }
         }
@@ -335,4 +392,26 @@ pub struct SkillRunReport {
     pub outputs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skill_names_are_safe_and_do_not_collide() {
+        assert_eq!(sanitize_skill_name(" My Skill_1 "), "my-skill_1");
+        assert_eq!(sanitize_skill_name("../../etc\\x"), "etcx");
+        assert_eq!(sanitize_skill_name("خبریں"), "خبریں");
+        assert_eq!(sanitize_skill_name("???"), "unnamed-skill");
+    }
+
+    #[test]
+    fn built_in_skills_round_trip_through_json() {
+        for skill in crate::examples::default_skills() {
+            let json = serde_json::to_string(&skill).unwrap();
+            let back: Skill = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.steps.len(), skill.steps.len());
+        }
+    }
 }

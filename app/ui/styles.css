@@ -111,6 +111,8 @@ body {
 .status-head .icon-btn { margin-left: auto; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .dot.ok { background: var(--ok); }
+.dot.err { background: #ef4444; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .icon-btn {
   background: transparent;

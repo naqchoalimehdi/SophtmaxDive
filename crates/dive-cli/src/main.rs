@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use dive_core::llm::LlmConfig;
 use dive_core::memory::WorkingMemory;
-use dive_core::skill::{Skill, SkillStep, SkillStore, StepAction, WaitCondition};
+use dive_core::skill::SkillStore;
 use dive_os::runner::{execute_skill, RunOptions};
 use dive_os::{default_backend, observe_desktop};
 use dive_trainer::{compile_trace_to_skill, record_interactive_clicks, TrainingTrace};
@@ -229,8 +229,7 @@ async fn cmd_skill(action: SkillCmd) -> Result<()> {
             }
         }
         SkillCmd::InstallExamples => {
-            let names = dive_core::examples::install_default_skills()?;
-            println!("Installed {} default skills: {}", names.len(), names.join(", "));
+            println!("{}", dive_core::examples::install_default_skills()?);
         }
         SkillCmd::Run {
             name,
@@ -255,6 +254,7 @@ async fn cmd_skill(action: SkillCmd) -> Result<()> {
                     dry_run,
                     allow_risky,
                     vars: var_map,
+                    ..Default::default()
                 },
             )
             .await?;
@@ -295,7 +295,7 @@ async fn cmd_train(action: TrainCmd) -> Result<()> {
             max_seconds,
         } => {
             println!("Recording skill '{}' for up to {}s...", name, max_seconds);
-            println!("Perform your clicks step-by-step. Press ESC when done.");
+            println!("Perform your workflow step-by-step (clicks, typing, hotkeys). Press ESC when done.");
             let backend = default_backend();
             let trace = record_interactive_clicks(backend.as_ref(), &name, &description, max_seconds).await?;
             let (skill, path) = compile_trace_to_skill(&trace)?;
@@ -351,6 +351,10 @@ fn cmd_connect(target: &str) -> Result<()> {
         .unwrap_or_else(|_| "sophtmaxdive".to_string());
     let exe_escaped = exe.replace('\\', "\\\\");
 
+    const TARGETS: [&str; 5] = ["all", "claude", "codex", "antigravity", "hermes"];
+    if !TARGETS.iter().any(|t| target.eq_ignore_ascii_case(t)) {
+        return Err(anyhow!("unknown agent '{}', expected one of: {}", target, TARGETS.join(", ")));
+    }
     let show_all = target.eq_ignore_ascii_case("all");
     if show_all || target.eq_ignore_ascii_case("claude") {
         println!("=== Claude Code (.mcp.json) ===");
@@ -378,104 +382,4 @@ fn cmd_connect(target: &str) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// Built-in 3-Tier Skill showcasing SophtmaxDive's speed & persistent cross-app memory:
-/// 1) Open Dawn in Microsoft Edge (Tier 1)
-/// 2) Fetch Dawn front-page text directly into working memory `dawn_raw` (Tier 1 HTTP, ~300 ms)
-/// 3) Summarize top 3 stories with a single text-only LLM call into `dawn_summary` (Tier 3, ~800 ms)
-/// 4) Copy `{{dawn_summary}}` to clipboard (Tier 1, <2 ms)
-/// 5) Launch Microsoft Word directly into a blank document (`winword /t`) and paste (Tier 1)
-fn build_dawn_to_word_skill() -> Skill {
-    let mut skill = Skill::new(
-        "dawn-to-word",
-        "Open Dawn Newspaper in Edge, summarize the top 3 news stories, and write them into a new Microsoft Word document.",
-        vec![
-            SkillStep {
-                id: "s1".to_string(),
-                title: "Open Dawn Newspaper in Microsoft Edge".to_string(),
-                action: StepAction::LaunchApp {
-                    command: "msedge".to_string(),
-                    args: vec!["https://www.dawn.com".to_string()],
-                },
-                wait_after: None,
-                save_to: None,
-                optional: true,
-            },
-            SkillStep {
-                id: "s2".to_string(),
-                title: "Fetch Dawn front-page stories into working memory".to_string(),
-                action: StepAction::FetchPageText {
-                    url: "https://www.dawn.com".to_string(),
-                    max_chars: 7000,
-                },
-                wait_after: None,
-                save_to: Some("dawn_raw".to_string()),
-                optional: false,
-            },
-            SkillStep {
-                id: "s3".to_string(),
-                title: "Summarize top 3 Dawn news stories (text-only LLM)".to_string(),
-                action: StepAction::LlmTransform {
-                    system: Some("You are a concise news editor. Return plain text only (no markdown symbols).".to_string()),
-                    prompt: "From this Dawn Newspaper front-page text, pick the top 3 distinct news stories and write a clean numbered summary (Title + 2 sentences each):\n\n{{dawn_raw}}".to_string(),
-                    model: None,
-                },
-                wait_after: None,
-                save_to: Some("dawn_summary".to_string()),
-                optional: false,
-            },
-            SkillStep {
-                id: "s4".to_string(),
-                title: "Copy summary to clipboard".to_string(),
-                action: StepAction::SetClipboard {
-                    text: "Dawn Newspaper - Top 3 News Summary\n\n{{dawn_summary}}\n".to_string(),
-                },
-                wait_after: None,
-                save_to: None,
-                optional: false,
-            },
-            SkillStep {
-                id: "s5".to_string(),
-                title: "Launch Microsoft Word directly with a new blank document".to_string(),
-                action: StepAction::LaunchApp {
-                    command: "winword".to_string(),
-                    args: vec!["/q".to_string(), "/n".to_string()],
-                },
-                wait_after: Some(WaitCondition {
-                    window_title_contains: Some("Word".to_string()),
-                    element_name: None,
-                    timeout_ms: 10000,
-                    settle_ms: 900,
-                }),
-                save_to: None,
-                optional: false,
-            },
-            SkillStep {
-                id: "s6".to_string(),
-                title: "Open blank document if Word start screen appeared".to_string(),
-                action: StepAction::PressKey {
-                    chord: "return".to_string(),
-                },
-                wait_after: Some(WaitCondition {
-                    window_title_contains: Some("Document".to_string()),
-                    element_name: None,
-                    timeout_ms: 3000,
-                    settle_ms: 400,
-                }),
-                save_to: None,
-                optional: true,
-            },
-            SkillStep {
-                id: "s7".to_string(),
-                title: "Paste summary into Microsoft Word".to_string(),
-                action: StepAction::PasteClipboard,
-                wait_after: None,
-                save_to: None,
-                optional: false,
-            },
-        ],
-    );
-    skill.tags = vec!["news".to_string(), "word".to_string(), "edge".to_string()];
-    skill
 }

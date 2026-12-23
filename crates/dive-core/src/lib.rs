@@ -3,6 +3,7 @@ pub mod llm;
 pub mod memory;
 pub mod safety;
 pub mod skill;
+pub mod util;
 
 use std::path::PathBuf;
 

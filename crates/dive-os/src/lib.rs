@@ -56,6 +56,10 @@ pub struct Observation {
     pub observe_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot_base64: Option<String>,
+    /// Pixel size of the (downscaled) screenshot. Multiply image coordinates by
+    /// `display.width / screenshot_size.0` to get click coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_size: Option<(u32, u32)>,
 }
 
 pub trait OsBackend: Send + Sync {
@@ -78,7 +82,11 @@ pub trait OsBackend: Send + Sync {
     fn get_clipboard(&self) -> Result<String>;
     fn set_clipboard(&self, text: &str) -> Result<()>;
     fn is_left_mouse_down(&self) -> bool;
+    fn is_right_mouse_down(&self) -> bool;
     fn is_escape_down(&self) -> bool;
+    fn is_caps_lock_on(&self) -> bool;
+    /// True when keyboard focus is in a password field, so its contents must not be recorded.
+    fn is_password_focused(&self) -> bool;
     /// Returns virtual-key codes currently held down (plus modifier state) for live keyboard recording.
     fn pressed_vks(&self) -> Vec<u16>;
 }
@@ -104,14 +112,15 @@ pub fn observe_desktop(
     let cursor = backend.cursor_pos().unwrap_or((0, 0));
     let foreground_window = backend.foreground_window().unwrap_or(None);
     let elements = backend.inspect_elements(max_elements).unwrap_or_default();
-    let screenshot_base64 = if include_screenshot {
+    let (screenshot_base64, screenshot_size) = if include_screenshot {
         let cap = backend.capture_jpeg(1280, 70)?;
-        Some(base64::Engine::encode(
+        let encoded = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             &cap.jpeg_bytes,
-        ))
+        );
+        (Some(encoded), Some((cap.width, cap.height)))
     } else {
-        None
+        (None, None)
     };
     Ok(Observation {
         display,
@@ -120,5 +129,6 @@ pub fn observe_desktop(
         elements,
         observe_ms: t0.elapsed().as_millis() as u64,
         screenshot_base64,
+        screenshot_size,
     })
 }

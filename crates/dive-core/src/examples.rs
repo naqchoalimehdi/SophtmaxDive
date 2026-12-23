@@ -21,6 +21,26 @@ pub fn dismiss_office_activation_step(id: &str) -> SkillStep {
     }
 }
 
+/// Opens an empty document in Notepad, which on Windows 11 restores the user's earlier tabs at launch.
+/// Unless the title confirms an untitled document, the step fails and nothing is pasted over a note.
+fn new_notepad_tab_step(id: &str) -> SkillStep {
+    SkillStep {
+        id: id.to_string(),
+        title: "Open a new empty Notepad tab".to_string(),
+        action: StepAction::PressKey {
+            chord: "ctrl+n".to_string(),
+        },
+        wait_after: Some(WaitCondition {
+            window_title_contains: Some("Untitled - Notepad".to_string()),
+            element_name: None,
+            timeout_ms: 4000,
+            settle_ms: 400,
+        }),
+        save_to: None,
+        optional: false,
+    }
+}
+
 /// Returns the built-in starter pack of 5 SophtmaxDive Skills for quick performance testing.
 pub fn default_skills() -> Vec<Skill> {
     vec![
@@ -32,14 +52,44 @@ pub fn default_skills() -> Vec<Skill> {
     ]
 }
 
-pub fn install_default_skills() -> Result<Vec<String>> {
-    let store = SkillStore::open_default()?;
-    let mut installed = Vec::new();
-    for skill in default_skills() {
-        store.save(&skill)?;
-        installed.push(skill.name);
+#[derive(Debug, Clone, Default)]
+pub struct InstallSummary {
+    pub installed: Vec<String>,
+    /// Already present, so left alone (the user may have edited them).
+    pub kept: Vec<String>,
+}
+
+impl std::fmt::Display for InstallSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Installed {} skills", self.installed.len())?;
+        if !self.installed.is_empty() {
+            write!(f, ": {}", self.installed.join(", "))?;
+        }
+        if !self.kept.is_empty() {
+            write!(
+                f,
+                ". Kept {} already present (delete one first to restore its default): {}",
+                self.kept.len(),
+                self.kept.join(", ")
+            )?;
+        }
+        Ok(())
     }
-    Ok(installed)
+}
+
+/// Installs the starter skills without overwriting any that already exist.
+pub fn install_default_skills() -> Result<InstallSummary> {
+    let store = SkillStore::open_default()?;
+    let mut summary = InstallSummary::default();
+    for skill in default_skills() {
+        if store.exists(&skill.name) {
+            summary.kept.push(skill.name);
+        } else {
+            store.save(&skill)?;
+            summary.installed.push(skill.name);
+        }
+    }
+    Ok(summary)
 }
 
 fn skill_dawn_to_word() -> Skill {
@@ -203,8 +253,9 @@ fn skill_web_research_to_notepad() -> Skill {
                 save_to: None,
                 optional: false,
             },
+            new_notepad_tab_step("s6"),
             SkillStep {
-                id: "s6".to_string(),
+                id: "s7".to_string(),
                 title: "Paste summary into Notepad".to_string(),
                 action: StepAction::PasteClipboard,
                 wait_after: None,
@@ -288,8 +339,9 @@ fn skill_desktop_speed_bench() -> Skill {
                 save_to: None,
                 optional: false,
             },
+            new_notepad_tab_step("s3"),
             SkillStep {
-                id: "s3".to_string(),
+                id: "s4".to_string(),
                 title: "Paste benchmark text into Notepad".to_string(),
                 action: StepAction::PasteClipboard,
                 wait_after: None,
@@ -341,4 +393,26 @@ fn skill_clipboard_ai_polish() -> Skill {
     );
     skill.tags = vec!["clipboard".to_string(), "productivity".to_string(), "llm".to_string()];
     skill
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notepad_skills_paste_only_into_a_new_tab() {
+        let mut checked = 0;
+        for skill in default_skills() {
+            let launch = skill.steps.iter().position(
+                |s| matches!(&s.action, StepAction::LaunchApp { command, .. } if command == "notepad"),
+            );
+            let Some(launch) = launch else { continue };
+            let new_tab = &skill.steps[launch + 1];
+            assert!(matches!(&new_tab.action, StepAction::PressKey { chord } if chord == "ctrl+n"));
+            assert!(new_tab.wait_after.is_some() && !new_tab.optional);
+            assert!(matches!(skill.steps[launch + 2].action, StepAction::PasteClipboard));
+            checked += 1;
+        }
+        assert_eq!(checked, 2);
+    }
 }

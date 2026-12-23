@@ -1,12 +1,13 @@
 use anyhow::Result;
 use dive_core::memory::WorkingMemory;
-use dive_core::skill::{Skill, SkillStore, StepAction};
+use dive_core::skill::{Skill, SkillRunReport, SkillStore, StepAction};
 use dive_os::runner::{execute_skill, RunOptions};
-use dive_os::{default_backend, observe_desktop};
+use dive_os::{default_backend, observe_desktop, OsBackend, WindowInfo};
 use dive_trainer::{compile_trace_to_skill, TrainingTrace};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::time::Duration;
 use tokio::io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +72,7 @@ pub async fn serve_stdio() -> Result<()> {
             continue;
         };
 
+        let known = matches!(req.method.as_str(), "initialize" | "ping" | "tools/list" | "tools/call");
         let resp = match handle_request(&req.method, &req.params).await {
             Ok(result) => JsonRpcResponse {
                 jsonrpc: "2.0",
@@ -83,8 +85,8 @@ pub async fn serve_stdio() -> Result<()> {
                 id,
                 result: None,
                 error: Some(JsonRpcError {
-                    code: -32000,
-                    message: err.to_string(),
+                    code: if known { -32000 } else { -32601 },
+                    message: format!("{:#}", err),
                 }),
             },
         };
@@ -117,17 +119,55 @@ async fn handle_request(method: &str, params: &Value) -> Result<Value> {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            call_tool(name, args).await
+            // Tool failures go back as results with `isError`, so the agent can read and react to them.
+            Ok(call_tool(name, args).await.unwrap_or_else(|err| {
+                let mut result = text_result(&format!("Error: {:#}", err));
+                result["isError"] = json!(true);
+                result
+            }))
         }
         other => anyhow::bail!("Method not found: {}", other),
     }
+}
+
+/// Spells out every action, so agents don't have to guess field names.
+fn action_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": concat!(
+            "One of: ",
+            r#"{"type":"launch_app","command":"msedge","args":["https://example.com"]}; "#,
+            r#"{"type":"focus_window","title_contains":"Word"}; "#,
+            r#"{"type":"close_window","title_contains":"Wizard"}; "#,
+            r#"{"type":"click","target":{"name":"Save","control_type":"Button","automation_id":"...","window_title_contains":"...","x":10,"y":20},"button":"left|right|middle","double_click":false} (all target fields optional); "#,
+            r#"{"type":"type_text","text":"..."}; "#,
+            r#"{"type":"press_key","chord":"ctrl+v"}; "#,
+            r#"{"type":"scroll","delta_y":-360,"x":10,"y":20} (negative scrolls down, 120 per notch); "#,
+            r#"{"type":"read_window_text","window_title_contains":"...","max_chars":6000}; "#,
+            r#"{"type":"fetch_page_text","url":"https://...","max_chars":6000} (links appear as: text [address]); "#,
+            r#"{"type":"set_clipboard","text":"..."}; {"type":"get_clipboard"}; {"type":"paste_clipboard"}; "#,
+            r#"{"type":"wait","ms":500}; "#,
+            r#"{"type":"llm_transform","prompt":"...","system":"..."}"#
+        ),
+        "properties": {
+            "type": {
+                "type": "string",
+                "enum": [
+                    "launch_app", "focus_window", "close_window", "click", "type_text", "press_key",
+                    "scroll", "read_window_text", "fetch_page_text", "set_clipboard", "get_clipboard",
+                    "paste_clipboard", "wait", "llm_transform"
+                ]
+            }
+        },
+        "required": ["type"]
+    })
 }
 
 fn tool_definitions() -> Value {
     json!([
         {
             "name": "dive_observe",
-            "description": "Observe the live desktop at sub-100ms latency: returns foreground window, cursor, OS Accessibility (UIA) elements, and optional JPEG screenshot.",
+            "description": "Observe the live desktop at sub-100ms latency: returns foreground window, cursor, OS Accessibility (UIA) elements, and optional JPEG screenshot. Click coordinates are physical display pixels; the screenshot may be downscaled, so multiply its coordinates by display.width / screenshot_size[0].",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -138,11 +178,11 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "dive_act",
-            "description": "Execute a single low-latency desktop action (launch_app, focus_window, click, type_text, press_key, scroll, read_window_text, fetch_page_text, set_clipboard, paste_clipboard, get_clipboard, wait, llm_transform).",
+            "description": "Execute a single low-latency desktop action. Text fields accept {{var}} placeholders from working memory.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "object", "description": "StepAction object with 'type' field." },
+                    "action": action_schema(),
                     "save_to": { "type": "string", "description": "Optional working-memory key to save the action output." },
                     "dry_run": { "type": "boolean", "default": false }
                 },
@@ -197,7 +237,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "object" },
+                    "action": action_schema(),
                     "note": { "type": "string" },
                     "save_to": { "type": "string" },
                     "execute_now": { "type": "boolean", "default": true }
@@ -260,7 +300,7 @@ async fn call_tool(name: &str, args: Value) -> Result<Value> {
             let save_to = args.get("save_to").and_then(Value::as_str).map(str::to_string);
             let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
             let step = dive_core::skill::SkillStep {
-                id: "s1".to_string(),
+                id: "result".to_string(),
                 title: "Direct MCP action".to_string(),
                 action,
                 wait_after: None,
@@ -275,10 +315,11 @@ async fn call_tool(name: &str, args: Value) -> Result<Value> {
                     dry_run,
                     allow_risky: false,
                     vars: BTreeMap::new(),
+                    return_unsaved_outputs: true,
                 },
             )
             .await?;
-            Ok(text_result(&serde_json::to_string_pretty(&report)?))
+            report_result(&report)
         }
         "dive_list_skills" => {
             let store = SkillStore::open_default()?;
@@ -309,9 +350,8 @@ async fn call_tool(name: &str, args: Value) -> Result<Value> {
             let mut vars = BTreeMap::new();
             if let Some(obj) = args.get("vars").and_then(Value::as_object) {
                 for (k, v) in obj {
-                    if let Some(s) = v.as_str() {
-                        vars.insert(k.clone(), s.to_string());
-                    }
+                    // Accept numbers and booleans too instead of silently dropping them.
+                    vars.insert(k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_string));
                 }
             }
             let store = SkillStore::open_default()?;
@@ -323,15 +363,19 @@ async fn call_tool(name: &str, args: Value) -> Result<Value> {
                     dry_run,
                     allow_risky,
                     vars,
+                    ..Default::default()
                 },
             )
             .await?;
-            Ok(text_result(&serde_json::to_string_pretty(&report)?))
+            report_result(&report)
         }
         "dive_save_skill" => {
             let skill: Skill = serde_json::from_value(
                 args.get("skill").cloned().unwrap_or_else(|| json!({})),
             )?;
+            if skill.steps.is_empty() {
+                anyhow::bail!("skill '{}' has no steps", skill.name);
+            }
             let store = SkillStore::open_default()?;
             let path = store.save(&skill)?;
             Ok(text_result(&format!(
@@ -370,8 +414,6 @@ async fn call_tool(name: &str, args: Value) -> Result<Value> {
                 .unwrap_or(true);
 
             let fg = backend.foreground_window().ok().flatten();
-            let win_title = fg.as_ref().map(|w| w.title.clone()).unwrap_or_default();
-            let proc_name = fg.as_ref().map(|w| w.process_name.clone()).unwrap_or_default();
 
             if execute_now {
                 let step = dive_core::skill::SkillStep {
@@ -383,8 +425,27 @@ async fn call_tool(name: &str, args: Value) -> Result<Value> {
                     optional: false,
                 };
                 let temp = Skill::new("train-step", "Train step", vec![step]);
-                let _ = execute_skill(backend.as_ref(), &temp, &RunOptions::default()).await?;
+                let report = execute_skill(backend.as_ref(), &temp, &RunOptions::default()).await?;
+                if !report.ok {
+                    anyhow::bail!(
+                        "step failed and was not recorded: {}",
+                        report.error.as_deref().unwrap_or("unknown error")
+                    );
+                }
             }
+
+            // For a launch, record the window it opened (the compiled skill waits for it),
+            // not the one that was active beforehand.
+            let window = if matches!(action, StepAction::LaunchApp { .. }) {
+                if execute_now {
+                    wait_for_new_foreground(backend.as_ref(), fg.map(|w| w.handle)).await
+                } else {
+                    None
+                }
+            } else {
+                fg
+            };
+            let (win_title, proc_name) = window.map(|w| (w.title, w.process_name)).unwrap_or_default();
 
             trace.push_event(win_title, proc_name, action, note, save_to);
             trace.save_active()?;
@@ -396,8 +457,8 @@ async fn call_tool(name: &str, args: Value) -> Result<Value> {
         }
         "dive_train_finish" => {
             let trace = TrainingTrace::load_active()?;
-            let _ = trace.save_trace();
             let (skill, path) = compile_trace_to_skill(&trace)?;
+            let _ = trace.save_trace();
             TrainingTrace::clear_active();
             Ok(text_result(&format!(
                 "Compiled skill '{}' ({} steps) to {}",
@@ -440,6 +501,28 @@ async fn call_tool(name: &str, args: Value) -> Result<Value> {
     }
 }
 
+async fn wait_for_new_foreground(backend: &dyn OsBackend, before: Option<isize>) -> Option<WindowInfo> {
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Ok(Some(win)) = backend.foreground_window() {
+            if Some(win.handle) != before {
+                // Splash screens change title quickly; read it again once it has settled.
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                return backend.foreground_window().ok().flatten();
+            }
+        }
+    }
+    None
+}
+
+fn report_result(report: &SkillRunReport) -> Result<Value> {
+    let mut result = text_result(&serde_json::to_string_pretty(report)?);
+    if !report.ok {
+        result["isError"] = json!(true);
+    }
+    Ok(result)
+}
+
 fn text_result(text: &str) -> Value {
     json!({
         "content": [
@@ -449,4 +532,32 @@ fn text_result(text: &str) -> Value {
             }
         ]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tool_failures_are_results_not_protocol_errors() {
+        let params = json!({ "name": "dive_act", "arguments": { "action": { "type": "nope" } } });
+        let res = handle_request("tools/call", &params).await.unwrap();
+        assert_eq!(res["isError"], json!(true));
+        assert!(handle_request("no/such/method", &json!({})).await.is_err());
+    }
+
+    #[test]
+    fn every_documented_action_parses() {
+        let schema = action_schema();
+        let doc = schema["description"].as_str().unwrap();
+        let mut parsed = 0;
+        for example in doc.split("{\"type\"").skip(1) {
+            let text = format!("{{\"type\"{}", example);
+            let mut stream = serde_json::Deserializer::from_str(&text).into_iter::<Value>();
+            let value = stream.next().unwrap().unwrap();
+            serde_json::from_value::<StepAction>(value).unwrap();
+            parsed += 1;
+        }
+        assert_eq!(parsed, schema["properties"]["type"]["enum"].as_array().unwrap().len());
+    }
 }

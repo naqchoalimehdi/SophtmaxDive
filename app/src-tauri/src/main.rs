@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use dive_core::llm::{
-    clear_saved_llm_settings, save_llm_settings_encrypted, LlmConfig,
+    clear_saved_llm_settings, load_saved_llm_settings, save_llm_settings_encrypted, LlmConfig,
+    DEFAULT_MODEL,
 };
 use dive_core::memory::WorkingMemory;
 use dive_core::skill::{Skill, SkillRunReport, SkillStore};
@@ -26,6 +27,7 @@ struct AppStatus {
     llm_configured: bool,
     llm_model: String,
     llm_base_url: String,
+    llm_max_tokens: u32,
     cli_path: String,
 }
 
@@ -50,7 +52,31 @@ fn resolve_cli_path() -> String {
     "sophtmaxdive".to_string()
 }
 
-#[tauri::command]
+/// Gets our own window out of the way, so that the app underneath receives the input.
+async fn step_aside(window: &tauri::Window, settle_ms: u64) {
+    let _ = window.minimize();
+    tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
+}
+
+fn come_back(window: &tauri::Window) {
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+/// Runs a skill live. The window stays minimized after a success, so the result stays visible,
+/// but returns after a failure so that the user sees what went wrong.
+async fn run_live(window: &tauri::Window, skill: &Skill, opts: &RunOptions) -> Result<SkillRunReport, String> {
+    step_aside(window, 300).await;
+    let backend = default_backend();
+    let result = execute_skill(backend.as_ref(), skill, opts).await.map_err(|e| format!("{:#}", e));
+    if !matches!(&result, Ok(report) if report.ok) {
+        come_back(window);
+    }
+    result
+}
+
+// `async` keeps the screen capture and UIA scan off the UI thread.
+#[tauri::command(async)]
 fn get_status() -> Result<AppStatus, String> {
     let backend = default_backend();
     let disp = backend.display_info().map_err(|e| e.to_string())?;
@@ -61,14 +87,23 @@ fn get_status() -> Result<AppStatus, String> {
     let store = SkillStore::open_default().map_err(|e| e.to_string())?;
     let skills_count = store.list().map(|v| v.len()).unwrap_or(0);
 
-    let (llm_configured, llm_model, llm_base_url) = match LlmConfig::from_env(None) {
-        Ok(cfg) => (true, cfg.model, cfg.base_url),
-        Err(_) => (
-            false,
-            std::env::var("SOPHTMAXDIVE_MODEL").unwrap_or_else(|_| "deepseek-v4.1-flash".to_string()),
-            std::env::var("SOPHTMAXDIVE_BASE_URL")
-                .unwrap_or_else(|_| "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".to_string()),
-        ),
+    let (llm_configured, llm_model, llm_base_url, llm_max_tokens) = match LlmConfig::from_env(None) {
+        Ok(cfg) => (true, cfg.model, cfg.base_url, cfg.max_tokens),
+        Err(_) => {
+            // No key yet: still show what was saved or set, so the form isn't reset.
+            let saved = load_saved_llm_settings().ok().flatten();
+            let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+            (
+                false,
+                env("SOPHTMAXDIVE_MODEL")
+                    .or_else(|| saved.as_ref().map(|s| s.model.clone()).filter(|m| !m.is_empty()))
+                    .unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+                env("SOPHTMAXDIVE_BASE_URL")
+                    .or_else(|| saved.as_ref().map(|s| s.base_url.clone()).filter(|u| !u.is_empty()))
+                    .unwrap_or_else(|| "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".to_string()),
+                saved.map_or(2048, |s| s.max_tokens),
+            )
+        }
     };
 
     Ok(AppStatus {
@@ -83,6 +118,7 @@ fn get_status() -> Result<AppStatus, String> {
         llm_configured,
         llm_model,
         llm_base_url,
+        llm_max_tokens,
         cli_path: resolve_cli_path(),
     })
 }
@@ -108,8 +144,9 @@ fn delete_skill(name: String) -> Result<bool, String> {
 
 #[tauri::command]
 fn install_example_skills() -> Result<String, String> {
-    let names = dive_core::examples::install_default_skills().map_err(|e| e.to_string())?;
-    Ok(format!("Installed {} skills: {}", names.len(), names.join(", ")))
+    dive_core::examples::install_default_skills()
+        .map(|summary| summary.to_string())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -122,24 +159,17 @@ async fn run_skill(
 ) -> Result<SkillRunReport, String> {
     let store = SkillStore::open_default().map_err(|e| e.to_string())?;
     let skill = store.load(&name).map_err(|e| e.to_string())?;
-    if !dry_run {
-        // Minimize SophtmaxDive so Windows gives full foreground focus to target apps (Edge, Word, Notepad).
-        let _ = window.minimize();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let opts = RunOptions {
+        dry_run,
+        allow_risky,
+        vars: vars.unwrap_or_default(),
+        ..Default::default()
+    };
+    if dry_run {
+        let backend = default_backend();
+        return execute_skill(backend.as_ref(), &skill, &opts).await.map_err(|e| e.to_string());
     }
-    let backend = default_backend();
-    let report = execute_skill(
-        backend.as_ref(),
-        &skill,
-        &RunOptions {
-            dry_run,
-            allow_risky,
-            vars: vars.unwrap_or_default(),
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(report)
+    run_live(&window, &skill, &opts).await
 }
 
 #[tauri::command]
@@ -147,20 +177,7 @@ async fn quick_do_task(window: tauri::Window, goal: String) -> Result<SkillRunRe
     let (skill, _) = generate_skill_from_prompt("quick-task", &goal, None)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = window.minimize();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let backend = default_backend();
-    execute_skill(
-        backend.as_ref(),
-        &skill,
-        &RunOptions {
-            dry_run: false,
-            allow_risky: false,
-            vars: BTreeMap::new(),
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())
+    run_live(&window, &skill, &RunOptions::default()).await
 }
 
 #[tauri::command]
@@ -171,27 +188,28 @@ async fn record_skill_clicks(
     max_seconds: Option<u64>,
     enhance_with_ai: Option<bool>,
 ) -> Result<Skill, String> {
-    let _ = window.minimize();
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    step_aside(&window, 500).await;
     let backend = default_backend();
-    let trace = record_interactive_clicks(
+    let recorded = record_interactive_clicks(
         backend.as_ref(),
         &name,
         &description,
         max_seconds.unwrap_or(90),
     )
-    .await
-    .map_err(|e| e.to_string())?;
-    let (skill, _) = if enhance_with_ai.unwrap_or(false) {
-        generate_skill_from_prompt(&name, &description, Some(&trace))
-            .await
-            .map_err(|e| e.to_string())?
-    } else {
-        compile_trace_to_skill(&trace).map_err(|e| e.to_string())?
-    };
-    let _ = window.unminimize();
-    let _ = window.set_focus();
-    Ok(skill)
+    .await;
+    // Before any `?`: an error must not leave the window minimized.
+    come_back(&window);
+    let trace = recorded.map_err(|e| e.to_string())?;
+
+    // Save the plain recording first, so it survives if the AI step fails.
+    let (skill, _) = compile_trace_to_skill(&trace).map_err(|e| e.to_string())?;
+    if !enhance_with_ai.unwrap_or(false) {
+        return Ok(skill);
+    }
+    generate_skill_from_prompt(&name, &description, Some(&trace))
+        .await
+        .map(|(enhanced, _)| enhanced)
+        .map_err(|e| format!("Saved the plain recording as '{}', but AI optimization failed: {:#}", skill.name, e))
 }
 
 #[tauri::command]
@@ -203,10 +221,17 @@ async fn generate_skill_ai(name: String, goal: String) -> Result<Skill, String> 
 }
 
 #[tauri::command]
-fn observe_now(include_screenshot: bool, max_elements: Option<usize>) -> Result<Observation, String> {
+async fn observe_now(
+    window: tauri::Window,
+    include_screenshot: bool,
+    max_elements: Option<usize>,
+) -> Result<Observation, String> {
+    // Otherwise the "active window" would always be SophtmaxDive itself.
+    step_aside(&window, 400).await;
     let backend = default_backend();
-    observe_desktop(backend.as_ref(), include_screenshot, max_elements.unwrap_or(50))
-        .map_err(|e| e.to_string())
+    let result = observe_desktop(backend.as_ref(), include_screenshot, max_elements.unwrap_or(50));
+    come_back(&window);
+    result.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -258,7 +283,15 @@ fn set_llm_env(
 
 #[tauri::command]
 fn forget_llm_settings() -> Result<String, String> {
-    std::env::remove_var("SOPHTMAXDIVE_API_KEY");
+    // `set_llm_env` applied all of these to this process.
+    for name in [
+        "SOPHTMAXDIVE_API_KEY",
+        "SOPHTMAXDIVE_BASE_URL",
+        "SOPHTMAXDIVE_MODEL",
+        "SOPHTMAXDIVE_MAX_TOKENS",
+    ] {
+        std::env::remove_var(name);
+    }
     clear_saved_llm_settings().map_err(|e| e.to_string())?;
     Ok("Cleared saved LLM key and settings.".to_string())
 }

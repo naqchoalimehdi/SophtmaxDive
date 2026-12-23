@@ -27,9 +27,9 @@ Instead of paying an LLM to stare at screenshots on every single click, Sophtmax
 
 | Tier | How It Runs | Typical Latency | LLM Cost |
 |---|---|---:|---:|
-| **Tier 1 — Native OS & Semantic UIA** | Windows UI Automation (UIA), `SendInput`, `WM_CLOSE`, direct app/URL launch, clipboard, HTTP page extraction | **5 – 50 ms / step** | **\$0** |
+| **Tier 1 — Native OS & Semantic UIA** | Windows UI Automation (UIA), `SendInput`, `WM_CLOSE`, direct app/URL launch, clipboard, HTTP page extraction | **1 – 70 ms** for keys, clicks, and paste; **0.2 – 0.5 s** to switch windows; page fetches depend on the site (~1.2 s) | **\$0** |
 | **Tier 2 — DPI-Aware Coordinates** | Per-Monitor DPI Aware V2 (`1:1` physical pixel) normalized coordinate fallback | **10 – 40 ms / step** | **\$0** |
-| **Tier 3 — Targeted Cognitive LLM** | Text-only LLM calls **only** for reasoning/summarization, backed by persistent cross-app working memory (`{{var}}`) | **0.5 – 2 s** | **Minimal** |
+| **Tier 3 — Targeted Cognitive LLM** | Text-only LLM calls **only** for reasoning/summarization, backed by persistent cross-app working memory (`{{var}}`) | Depends on your model (**3.6 – 9.2 s** measured with `deepseek-v4.1-flash`) | **Minimal** |
 
 ---
 
@@ -42,8 +42,10 @@ Tested on Windows 11 (`1920×1200`, 125% DPI scaling) on the same multi-app task
 | Traditional Python Vision Loop | 174.6 s (2m 55s) | 25 turns | ~300 ms/turn | Failed (`max_turns`, looped 3× across Edge ↔ Word) |
 | **SophtmaxDive (Rust 3-Tier Skill)** | **6.21 s** | **1 call** | **1.48 s total (6 steps)** | **100% Succeeded (7/7 steps)** |
 
-- **Binary footprint:** `sophtmaxdive.exe` (**6.3 MB**) + `sophtmaxdive-app.exe` (**13 MB**, Tauri v2 — no Electron, no Python runtime).
-- **Offline Skills:** Pure Tier-1 Skills (like `desktop-speed-bench` and `quick-browse-search`) complete in **<1 second** with **zero API key** and **\$0 spend**.
+Total time depends mostly on how fast your model replies, so expect it to vary between runs and providers.
+
+- **Binary footprint:** `sophtmaxdive.exe` (**~7 MB**) + `sophtmaxdive-app.exe` (**~14 MB**, Tauri v2 — no Electron, no Python runtime).
+- **No-LLM Skills:** Pure Tier-1 Skills (like `desktop-speed-bench` and `quick-browse-search`) need **no API key** and cost **\$0**. Their run time is mostly the time the target app takes to open.
 
 ---
 
@@ -53,19 +55,20 @@ Tested on Windows 11 (`1920×1200`, 125% DPI scaling) on the same multi-app task
 |---|---|---|
 | **Pricing & License** | Free, MIT open source, self-hosted | Monthly subscription + per-step cloud markup |
 | **Execution Engine** | Native Rust (Windows UIA + `SendInput` + DPAPI) | Cloud-routed vision loops / heavy Electron wrappers |
-| **Latency per Action** | **5 – 50 ms** (Tier-1 native) | 2,000 – 5,000 ms (vision round-trip per action) |
+| **Latency per Action** | **1 – 70 ms** for keys, clicks, and paste (Tier-1 native) | 2,000 – 5,000 ms (vision round-trip per action) |
 | **Cross-App Memory** | Persistent `{{var}}` working memory across apps | Drops context when switching windows |
 | **Teachable Skills** | Live Click + Keyboard Recorder & AI Skill Compiler | Re-plans from scratch every run |
 | **Universal Agent Support** | Native MCP for Antigravity, Claude Code, Codex, Hermes, Cursor | Closed ecosystem |
-| **Privacy & Keys** | Local execution, Windows DPAPI encrypted keys, zero telemetry | Screenshots & keys sent to vendor cloud |
+| **Privacy & Keys** | Local execution, Windows DPAPI encrypted keys, zero telemetry; only the text of LLM steps goes to the provider you choose | Screenshots & keys sent to vendor cloud |
 
 ---
 
 ## Key Features
 
 - **Native Desktop App (`sophtmaxdive-app.exe`):** Clean, distraction-free Tauri v2 desktop UI with Skills Library, ad-hoc **Run Task** command bar, Live Desktop Recorder, AI Skill Compiler, UIA Inspector, Working Memory editor, and 1-click Agent MCP configs.
-- **Full Live Recorder (Clicks + Typing + Hotkeys):** Minimizes out of the way, records clicks with **Windows UI Automation** semantic anchors (`Name`, `ControlType`, `AutomationId`, window title), buffered typed text, and hotkeys (`Ctrl+C`, `Ctrl+V`, `Enter`, etc.) until you press `Esc`.
+- **Full Live Recorder (Clicks + Typing + Hotkeys):** Minimizes out of the way, records left, right, and double clicks with **Windows UI Automation** semantic anchors (`Name`, `ControlType`, `AutomationId`, window title), buffered typed text, and hotkeys (`Ctrl+C`, `Ctrl+V`, `Enter`, etc.) until you press `Esc`.
 - **AI Skill Compiler:** Describe any workflow in plain English (or refine a recorded session) to generate a fast, deterministic `.skill.json` with zero manual JSON editing.
+- **Page Text With Links:** `fetch_page_text` keeps each link's full address next to its text (`headline [https://...]`), so summaries can cite real URLs. Links with very short text, such as menu items, are left out.
 - **Robust Popup & Focus Handling:** Auto-minimizes before live execution so target apps get true foreground focus, uses `PER_MONITOR_AWARE_V2` DPI scaling, paced keyboard chords, and native `WM_CLOSE` dismissal for modal popups (like Microsoft Office Activation Wizard).
 - **Universal MCP Server (`sophtmaxdive mcp`):** Plug directly into **Antigravity**, **Claude Code**, **Codex**, **Hermes Agent**, and **Cursor** over stdio JSON-RPC 2.0.
 
@@ -74,7 +77,7 @@ Tested on Windows 11 (`1920×1200`, 125% DPI scaling) on the same multi-app task
 ## Quick Start (Windows)
 
 ### Prerequisites
-- [Rust toolchain](https://rustup.rs/) (`rustc` / `cargo` 1.80+)
+- [Rust toolchain](https://rustup.rs/) (`rustc` / `cargo` 1.88+)
 - Windows 10 or Windows 11 (WebView2 is built into Windows 11)
 
 ### Build Portable Release Binaries
@@ -95,12 +98,74 @@ This builds two standalone, zero-install portable binaries in `target\release\`:
 # 1. Verify capture speed, 1:1 DPI display, and UIA tree
 .\target\release\sophtmaxdive.exe doctor
 
-# 2. Install the 5 built-in starter Skills
+# 2. Install the 5 built-in starter Skills (never overwrites Skills you already have)
 .\target\release\sophtmaxdive.exe skill install-examples
 
-# 3. Run an offline Tier-1 speed benchmark (<1s, no API key needed)
+# 3. Preview a Skill without touching anything
+.\target\release\sophtmaxdive.exe skill run desktop-speed-bench --dry-run
+
+# 4. Run it for real (no API key needed; replaces your clipboard and pastes into a new Notepad tab)
 .\target\release\sophtmaxdive.exe skill run desktop-speed-bench
 ```
+
+> [!NOTE]
+> Notepad on Windows 11 reopens your earlier tabs. The built-in Notepad Skills open a new tab and paste only once its title reads `Untitled - Notepad`; on non-English Windows, change that text in the Skill. If you installed them before this was added, delete `desktop-speed-bench` and `web-research-to-notepad`, then install the starter Skills again.
+
+If a build fails with `Access is denied`, close SophtmaxDive first: Windows cannot replace a program that is running.
+
+### Set Up Your Model
+
+Only Tier-3 LLM steps, **Run Task**, and the Skill Compiler need a model. In the app, open **Agents & Models**, enter your key, Base URL, and model, then click **Save & Apply**. The CLI and MCP server use the same saved settings.
+
+Environment variables override the saved settings:
+
+| Variable | Purpose |
+|---|---|
+| `SOPHTMAXDIVE_API_KEY` | API key for the endpoint below |
+| `SOPHTMAXDIVE_BASE_URL` | Any OpenAI-compatible endpoint, e.g. `http://localhost:11434/v1` for Ollama (no key needed) |
+| `SOPHTMAXDIVE_MODEL` | Model name (default `deepseek-v4.1-flash`) |
+| `SOPHTMAXDIVE_MAX_TOKENS` | Reply limit (default `2048`) |
+| `SOPHTMAXDIVE_DATA_DIR` | Where Skills, memory, and settings are stored (default `~/.sophtmaxdive`) |
+
+If you set neither a SophtmaxDive key nor saved settings, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, or `DASHSCOPE_API_KEY` is used, each with its own provider's endpoint unless you set `SOPHTMAXDIVE_BASE_URL`. A `401` error means the provider rejected the key; check that the Base URL matches the key's region.
+
+---
+
+## Write Your Own Skill
+
+Describe it in the app, record it, or write the JSON yourself and save it as `~/.sophtmaxdive/skills/<name>.skill.json`:
+
+```json
+{
+  "name": "top-stories",
+  "description": "Copy a summary of a page's top stories to the clipboard",
+  "defaults": { "url": "https://news.ycombinator.com" },
+  "steps": [
+    {
+      "title": "Fetch the page",
+      "action": { "type": "fetch_page_text", "url": "{{url}}", "max_chars": 7000 },
+      "save_to": "page"
+    },
+    {
+      "title": "Summarize",
+      "action": { "type": "llm_transform", "prompt": "List the top 3 stories with their links:\n\n{{page}}" },
+      "save_to": "summary"
+    },
+    {
+      "title": "Copy the summary",
+      "action": { "type": "set_clipboard", "text": "{{summary}}" }
+    }
+  ]
+}
+```
+
+```powershell
+.\target\release\sophtmaxdive.exe skill run top-stories --var url=https://www.bbc.com/news
+```
+
+- `save_to` stores a step's output as a `{{variable}}`, which is kept between runs. Values from `defaults` and `--var` apply to one run only.
+- `wait_after` waits for a window or element, e.g. `{ "window_title_contains": "Word", "timeout_ms": 8000 }`. The step fails if it never appears.
+- `"optional": true` lets the run continue when a step fails.
 
 ---
 
@@ -149,8 +214,24 @@ SophtmaxDive/
 ## Security & Safety by Design
 
 - **Zero plaintext keys:** API keys are never written to the repository or logs. Enabling *"Remember key securely"* encrypts credentials with **Windows DPAPI** (`CryptProtectData`), bound strictly to your Windows user profile.
-- **Instant hardware kill-switch:** Press **`Esc`** at any time to abort live execution or stop recording.
-- **Safety gate:** Destructive actions and risky hotkeys are checked before execution.
+- **Kill-switch:** Press **`Esc`** to abort a live run, including long waits and LLM calls, or to stop recording.
+- **Safety gate:** All steps are checked before the first one runs. Clicks on destructive or payment controls, `Alt+F4`-style hotkeys, and launching shells (`cmd`, `powershell`, ...) with arguments are blocked unless you opt in (`--allow-risky`, or the confirmation in the app).
+- **App allowlist:** Set `"allowed_apps": ["notepad", "winword"]` in a Skill to restrict which apps it may launch, read, or send input to.
+- **No blind typing:** If a window a step waits for never appears, the run stops instead of typing into whatever is in front. Mark a step `"optional": true` to continue anyway.
+- **Passwords stay out of recordings:** Text typed into password fields that Windows UI Automation identifies as such is recorded as `{{secret_1}}`; supply it at run time with `--var secret_1=...`.
+- **True dry runs:** `--dry-run` makes no network or LLM calls and sends no input.
+
+---
+
+## Known Limitations
+
+- **Windows only** for now.
+- The recorder assumes a **US keyboard layout**. Symbols may be wrong on other layouts, and non-Latin typing is not recorded. (Skills can *type* any language.)
+- Password fields are only hidden from recordings when the app or website reports them to Windows as password fields. **Check a recording before you share it.**
+- Recordings containing a password can only be replayed from the CLI (`--var secret_1=...`). A password passed this way can end up in your shell history.
+- `fetch_page_text` does not run JavaScript, so some web apps return little or no text.
+- Working memory is stored as plain text in `~/.sophtmaxdive/memory.json`. Don't keep secrets in it.
+- Input can't be sent to apps running as administrator unless SophtmaxDive is too.
 
 ---
 
@@ -169,6 +250,14 @@ SophtmaxDive/
 
 ## Contributing & License
 
-Contributions, issues, and Skill templates are welcome!
+Contributions, issues, and Skill templates are welcome! Before opening a pull request, run the same checks as CI:
+
+```powershell
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+```powershell
+cargo test --workspace --locked
+```
 
 MIT License © 2026 **[Sophtmax](https://sophtmax.com)**
